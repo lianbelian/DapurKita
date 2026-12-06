@@ -37,6 +37,130 @@ h1, h2, h3 {
   display: none !important;
 }
 
+.share-panel {
+  background: var(--cream-soft);
+  border: var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin-top: 18px;
+  margin-bottom: 24px;
+  box-shadow: var(--shadow-sm);
+}
+
+.share-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.share-link-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.share-link-row .form-control {
+  flex: 1;
+  min-width: 0;
+}
+
+.btn-icon-only {
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+.btn-icon-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-wa-btn {
+  width: 100%;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.btn-icon-only.copied {
+  background: #2f8f5b;
+  border-color: #2f8f5b;
+  color: #fff;
+}
+
+.shared-page {
+  min-height: 100vh;
+}
+
+.shared-folder-view {
+  margin-top: 16px;
+  padding: 16px;
+  background: var(--bg);
+  border: var(--border);
+  border-radius: var(--radius-md);
+}
+
+.shared-folder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+
+.shared-save-wrap {
+  margin-top: 28px;
+  padding: 18px;
+  border: var(--border);
+  border-radius: var(--radius-md);
+  background: var(--cream-soft);
+  text-align: center;
+}
+
+.shared-save-wrap .btn {
+  margin-top: 12px;
+}
+
+.shared-photo-img {
+  cursor: zoom-in;
+}
+
+@media (max-width: 640px) {
+  .share-link-row {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  .detail-topbar {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .detail-crud-group {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+
+  .btn-icon-label .btn-label {
+    display: none;
+  }
+
+  .btn-icon-label {
+    width: 42px;
+    min-width: 42px;
+    padding: 0;
+    justify-content: center;
+  }
+}
+
 .muted-text {
   color: var(--muted);
   font-size: 14px;
@@ -168,6 +292,13 @@ h1, h2, h3 {
 
 .btn:active {
   transform: translate(1px, 1px);
+  box-shadow: none;
+}
+
+.btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
   box-shadow: none;
 }
 
@@ -1109,5 +1240,4 @@ textarea.textarea-sm {
     width: 100%;
     height: 165px;
   }
-
 }

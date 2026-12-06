@@ -17,7 +17,9 @@ import {
   doc,
   query,
   where,
+  getDoc,
   getDocs,
+  setDoc,
   serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js';
 
@@ -43,6 +45,9 @@ let allRecipes = [];
 let activeRecipeId = null;
 let activeFolderType = null;
 let activeLightboxUrl = '';
+let sharedRecipe = null;
+let sharedRecipePhotos = [];
+let pendingSaveShared = false;
 const videoMetaCache = new Map();
 
 function renderBrandLogos() {
@@ -79,6 +84,265 @@ function showAuthAlert(msg = AUTH_ERROR_MESSAGE) {
   const el = document.getElementById('auth-alert');
   el.textContent = msg;
   el.classList.remove('hidden');
+}
+
+function getSharedRecipeIdFromUrl() {
+  return new URLSearchParams(window.location.search).get('resep') || '';
+}
+
+function getShareLink(recipeId) {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.hash = '';
+  url.searchParams.set('resep', recipeId);
+  return url.toString();
+}
+
+async function openSharedRecipe(recipeId) {
+  const notice = document.getElementById('shared-notice');
+  const titleEl = document.getElementById('shared-title');
+  const saveWrap = document.getElementById('shared-save-wrap');
+  const saveBtn = document.getElementById('btn-save-shared');
+
+  document.getElementById('view-auth').classList.add('hidden');
+  document.getElementById('app-shell').classList.add('hidden');
+  document.getElementById('view-shared').classList.remove('hidden');
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+
+  notice.textContent = 'Membuka resep yang dibagikan...';
+  titleEl.textContent = 'Memuat resep';
+  saveWrap.classList.add('hidden');
+  saveBtn.disabled = true;
+  sharedRecipe = null;
+  renderSharedPhotos([]);
+  renderSharedVideoRefList('shared-videos-list', []);
+  renderSharedArticleRefList('shared-articles-list', []);
+
+  try {
+    const snap = await getDoc(doc(db, 'sharedRecipes', recipeId));
+    if (!snap.exists()) {
+      titleEl.textContent = 'Resep Tidak Ditemukan';
+      notice.textContent = 'Tautan resep tidak ditemukan atau sudah dihapus.';
+      return;
+    }
+
+    const data = snap.data();
+    sharedRecipe = { id: snap.id, ...data };
+    notice.textContent = 'Resep dibagikan oleh si pemilik. Kamu bisa melihatnya tanpa masuk.';
+    titleEl.textContent = data.title || 'Resep Tanpa Judul';
+    document.getElementById('shared-category').innerHTML = `<span class="pill-dot"></span> ${escapeHtml(data.category || 'Resep')}`;
+    document.getElementById('shared-ingredients').textContent = data.ingredients || '-';
+    document.getElementById('shared-steps').textContent = data.steps || '-';
+
+    const notesBox = document.getElementById('shared-notes-box');
+    if (data.notes) {
+      document.getElementById('shared-notes').textContent = data.notes;
+      notesBox.classList.remove('hidden');
+    } else {
+      notesBox.classList.add('hidden');
+    }
+
+    const videos = Array.isArray(data.videoUrls) ? data.videoUrls : [];
+    const articles = Array.isArray(data.articleUrls) ? data.articleUrls : [];
+    renderSharedVideoRefList('shared-videos-list', videos);
+    renderSharedArticleRefList('shared-articles-list', articles);
+    renderSharedPhotos(Array.isArray(data.photos) ? data.photos : []);
+
+    saveWrap.classList.remove('hidden');
+    saveBtn.disabled = false;
+    saveBtn.textContent = currentUser ? 'Simpan ke Dapur Saya' : 'Masuk untuk Menyimpan';
+  } catch (err) {
+    titleEl.textContent = 'Gagal Memuat Resep';
+    notice.textContent = 'Gagal memuat resep: ' + err.message;
+  }
+}
+
+function renderSharedPhotos(photos) {
+  sharedRecipePhotos = Array.isArray(photos) ? photos : [];
+  const resCount = sharedRecipePhotos.filter(p => p.type === 'result').length;
+  const procCount = sharedRecipePhotos.filter(p => p.type !== 'result').length;
+  document.getElementById('shared-count-result').textContent = `${resCount} foto`;
+  document.getElementById('shared-count-process').textContent = `${procCount} foto`;
+  document.getElementById('shared-folder-view').classList.add('hidden');
+  document.getElementById('shared-folder-photos').innerHTML = '';
+  document.getElementById('shared-folder-status').textContent = '';
+}
+
+function openSharedFolder(type) {
+  const isResult = type === 'result';
+  const photos = sharedRecipePhotos.filter(p => (isResult ? p.type === 'result' : p.type !== 'result'));
+  const title = isResult ? 'Folder: Hasil Akhir' : 'Folder: Proses';
+  document.getElementById('shared-folder-title').textContent = title;
+  document.getElementById('shared-folder-status').textContent = `${photos.length} gambar tersimpan`;
+
+  const grid = document.getElementById('shared-folder-photos');
+  if (!photos.length) {
+    grid.innerHTML = `<div class="sheet-card" style="grid-column:1/-1;text-align:center;"><p class="muted-text">Belum ada foto di folder ini.</p></div>`;
+  } else {
+    grid.innerHTML = photos.map((p, idx) => `
+      <div class="gallery-card">
+        <img src="${escapeHtml(p.url)}" alt="Foto ${idx + 1}" class="gallery-img shared-photo-img" data-url="${escapeHtml(p.url)}" />
+      </div>
+    `).join('');
+
+    grid.querySelectorAll('.shared-photo-img').forEach(img => {
+      img.addEventListener('click', () => openLightbox(img.dataset.url));
+    });
+  }
+
+  document.getElementById('shared-folder-view').classList.remove('hidden');
+}
+
+document.getElementById('shared-folder-result').addEventListener('click', () => openSharedFolder('result'));
+document.getElementById('shared-folder-process').addEventListener('click', () => openSharedFolder('process'));
+document.getElementById('shared-folder-close').addEventListener('click', () => {
+  document.getElementById('shared-folder-view').classList.add('hidden');
+});
+
+function renderSharedVideoRefList(containerId, urls) {
+  const wrap = document.getElementById(containerId);
+  if (!urls.length) {
+    wrap.innerHTML = `<p class="muted-text">Belum ada video ditambahkan.</p>`;
+    return;
+  }
+
+  wrap.innerHTML = urls.map((url, idx) => {
+    const vid = extractYouTubeId(url);
+    const initialThumb = vid
+      ? `https://img.youtube.com/vi/${vid}/hqdefault.jpg`
+      : 'https://placehold.co/320x180/F4EAE0/1A1A1A?text=Video';
+
+    return `
+      <div class="video-ref-card" data-shared-video-idx="${idx}">
+        <div class="video-thumb-box">
+          <img src="${initialThumb}" alt="Preview Video" class="video-thumb-img" />
+          <span class="video-play-badge">▶</span>
+        </div>
+        <div class="video-ref-body">
+          <div class="video-ref-title">Memuat judul video...</div>
+          <div class="video-ref-sub">YouTube</div>
+          <div class="ref-actions">
+            <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs">Buka Video ↗</a>
+            <button type="button" class="btn btn-ghost btn-xs btn-copy-ref" data-copy-url="${escapeHtml(url)}">Salin Link</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  wrap.querySelectorAll('.btn-copy-ref').forEach(btn => {
+    btn.addEventListener('click', () => copyTextWithFeedback(btn.dataset.copyUrl, btn));
+  });
+
+  urls.forEach(async (url, idx) => {
+    const meta = await fetchYouTubeMetadata(url);
+    const card = wrap.querySelector(`[data-shared-video-idx="${idx}"]`);
+    if (!card) return;
+    card.querySelector('.video-ref-title').textContent = meta.title;
+    card.querySelector('.video-ref-sub').textContent = meta.author;
+    card.querySelector('.video-thumb-img').src = meta.thumb;
+  });
+}
+
+function renderSharedArticleRefList(containerId, urls) {
+  const wrap = document.getElementById(containerId);
+  if (!urls.length) {
+    wrap.innerHTML = `<p class="muted-text">Belum ada artikel ditambahkan.</p>`;
+    return;
+  }
+
+  wrap.innerHTML = urls.map(url => `
+    <div class="ref-item">
+      <span class="ref-url">${escapeHtml(url)}</span>
+      <div class="ref-actions">
+        <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-xs">Buka Artikel ↗</a>
+        <button type="button" class="btn btn-ghost btn-xs btn-copy-ref" data-copy-url="${escapeHtml(url)}">Salin Link</button>
+      </div>
+    </div>
+  `).join('');
+
+  wrap.querySelectorAll('.btn-copy-ref').forEach(btn => {
+    btn.addEventListener('click', () => copyTextWithFeedback(btn.dataset.copyUrl, btn));
+  });
+}
+
+function buildSharedPayload(recipe) {
+  return {
+    sourceRecipeId: recipe.id,
+    ownerUserId: recipe.userId || currentUser?.uid || '',
+    title: recipe.title || '',
+    category: recipe.category || '',
+    ingredients: recipe.ingredients || '',
+    steps: recipe.steps || '',
+    notes: recipe.notes || '',
+    videoUrls: getRecipeVideos(recipe),
+    articleUrls: getRecipeArticles(recipe),
+    photos: Array.isArray(recipe.photos) ? recipe.photos : [],
+    sharedAt: serverTimestamp()
+  };
+}
+
+async function publishSharedRecipe(recipe) {
+  const payload = buildSharedPayload(recipe);
+  await setDoc(doc(db, 'sharedRecipes', recipe.id), payload);
+  return getShareLink(recipe.id);
+}
+
+async function syncSharedRecipeIfExists(recipe) {
+  try {
+    const sharedRef = doc(db, 'sharedRecipes', recipe.id);
+    const snap = await getDoc(sharedRef);
+    if (snap.exists()) {
+      await setDoc(sharedRef, buildSharedPayload(recipe));
+    }
+  } catch (_) {}
+}
+
+async function saveSharedRecipeToMyKitchen() {
+  if (!sharedRecipe || !currentUser) {
+    pendingSaveShared = true;
+    document.getElementById('view-shared').classList.add('hidden');
+    document.getElementById('view-auth').classList.remove('hidden');
+    showAuthAlert('Masuk atau daftar dulu untuk menyimpan resep ini ke dapurmu.');
+    return;
+  }
+
+  const btn = document.getElementById('btn-save-shared');
+  btn.disabled = true;
+  btn.textContent = 'Menyimpan...';
+  try {
+    const payload = {
+      userId: currentUser.uid,
+      title: sharedRecipe.title || '',
+      category: sharedRecipe.category || 'Masakan Utama',
+      ingredients: sharedRecipe.ingredients || '',
+      steps: sharedRecipe.steps || '',
+      notes: sharedRecipe.notes || '',
+      videoUrls: Array.isArray(sharedRecipe.videoUrls) ? sharedRecipe.videoUrls : [],
+      articleUrls: Array.isArray(sharedRecipe.articleUrls) ? sharedRecipe.articleUrls : [],
+      photos: Array.isArray(sharedRecipe.photos) ? sharedRecipe.photos : [],
+      sharedFrom: sharedRecipe.id,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    };
+    const savedDoc = await addDoc(collection(db, 'recipes'), payload);
+    await loadRecipes();
+
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('resep');
+    window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
+
+    sharedRecipe = null;
+    pendingSaveShared = false;
+    document.getElementById('view-shared').classList.add('hidden');
+    document.getElementById('view-auth').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    openDetail(savedDoc.id);
+  } catch (err) {
+    alert('Gagal menyimpan resep: ' + err.message);
+    btn.disabled = false;
+    btn.textContent = currentUser ? 'Simpan ke Dapur Saya' : 'Masuk untuk Menyimpan';
+  }
 }
 
 function showFormAlert(msg) {
@@ -136,15 +400,43 @@ document.getElementById('auth-form').addEventListener('submit', async (e) => {
   }
 });
 
-document.getElementById('btn-logout').addEventListener('click', async () => {
-  await signOut(auth);
-});
-
 onAuthStateChanged(auth, (user) => {
+  const sharedId = getSharedRecipeIdFromUrl();
+  if (user && pendingSaveShared && sharedRecipe) {
+    currentUser = user;
+    document.getElementById('view-auth').classList.add('hidden');
+    document.getElementById('view-shared').classList.add('hidden');
+    document.getElementById('app-shell').classList.remove('hidden');
+    pendingSaveShared = false;
+    saveSharedRecipeToMyKitchen();
+    return;
+  }
+
+  if (sharedId) {
+    document.getElementById('view-auth').classList.add('hidden');
+    document.getElementById('app-shell').classList.add('hidden');
+    document.getElementById('view-shared').classList.remove('hidden');
+    if (user) {
+      currentUser = user;
+      openSharedRecipe(sharedId);
+      loadRecipes();
+    } else {
+      currentUser = null;
+      openSharedRecipe(sharedId);
+    }
+    return;
+  }
+
   if (user) {
     currentUser = user;
     document.getElementById('view-auth').classList.add('hidden');
     document.getElementById('app-shell').classList.remove('hidden');
+    if (pendingSaveShared && sharedRecipe) {
+      pendingSaveShared = false;
+      document.getElementById('view-shared').classList.remove('hidden');
+      saveSharedRecipeToMyKitchen();
+      return;
+    }
     loadRecipes();
   } else {
     currentUser = null;
@@ -154,12 +446,57 @@ onAuthStateChanged(auth, (user) => {
 });
 
 function navigate(viewName) {
-  ['view-dashboard', 'view-form', 'view-detail', 'view-folder'].forEach(id => {
+  ['view-dashboard', 'view-form', 'view-detail', 'view-folder', 'view-shared'].forEach(id => {
     document.getElementById(id).classList.add('hidden');
   });
   document.getElementById(`view-${viewName}`).classList.remove('hidden');
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
+
+document.getElementById('btn-copy-share-link').addEventListener('click', async (e) => {
+  const link = document.getElementById('share-link-input').value;
+  if (!link) return;
+  const btn = e.currentTarget;
+  const original = btn.innerHTML;
+  const showCopied = () => {
+    btn.classList.add('copied');
+    btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+  };
+  try {
+    await navigator.clipboard.writeText(link);
+    showCopied();
+  } catch (_) {
+    const temp = document.createElement('input');
+    temp.value = link;
+    document.body.appendChild(temp);
+    temp.select();
+    document.execCommand('copy');
+    document.body.removeChild(temp);
+    showCopied();
+  }
+  setTimeout(() => {
+    btn.classList.remove('copied');
+    btn.innerHTML = original;
+  }, 1600);
+});
+
+document.getElementById('btn-share-wa').addEventListener('click', () => {
+  const link = document.getElementById('share-link-input').value;
+  if (!link) return;
+  const text = `Lihat resep ini dari DapurKita: ${document.getElementById('detail-title').textContent}\n${link}`;
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
+});
+
+document.getElementById('btn-close-share').addEventListener('click', () => {
+  document.getElementById('share-panel').classList.add('hidden');
+});
+
+document.getElementById('btn-save-shared').addEventListener('click', saveSharedRecipeToMyKitchen);
+
+document.getElementById('btn-logout').addEventListener('click', async () => {
+  pendingSaveShared = false;
+  await signOut(auth);
+});
 
 document.getElementById('brand-home').addEventListener('click', (e) => {
   e.preventDefault();
@@ -466,6 +803,7 @@ document.getElementById('recipe-form').addEventListener('submit', async (e) => {
         ...payload,
         updatedAt: serverTimestamp()
       });
+      await syncSharedRecipeIfExists({ id: existingId, ...payload });
     } else {
       const refDoc = await addDoc(collection(db, 'recipes'), {
         ...payload,
@@ -557,6 +895,9 @@ function openDetail(recipeId) {
   if (!recipe) return;
   activeRecipeId = recipe.id;
 
+  document.getElementById('share-panel').classList.add('hidden');
+  document.getElementById('share-link-input').value = '';
+
   document.getElementById('detail-category').innerHTML = `<span class="pill-dot"></span> ${escapeHtml(recipe.category)}`;
   document.getElementById('detail-title').textContent = recipe.title;
 
@@ -588,6 +929,26 @@ function openDetail(recipeId) {
 
   renderVideoRefList('detail-videos-list', getRecipeVideos(recipe));
   renderArticleRefList('detail-articles-list', getRecipeArticles(recipe));
+
+  const shareBtn = document.getElementById('btn-share-detail');
+  const shareDefaultHtml = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line></svg><span class="btn-label">Bagikan</span>';
+  shareBtn.innerHTML = shareDefaultHtml;
+  shareBtn.onclick = async () => {
+    shareBtn.disabled = true;
+    shareBtn.innerHTML = '<span class="btn-label">Menyiapkan...</span>';
+    try {
+      const link = await publishSharedRecipe(recipe);
+      window.shareLinkForResep = link;
+      document.getElementById('share-link-input').value = link;
+      document.getElementById('share-panel').classList.remove('hidden');
+      shareBtn.innerHTML = shareDefaultHtml;
+    } catch (err) {
+      alert('Gagal menyiapkan tautan: ' + err.message);
+      shareBtn.innerHTML = shareDefaultHtml;
+    } finally {
+      shareBtn.disabled = false;
+    }
+  };
 
   document.getElementById('btn-edit-detail').onclick = () => openForm(recipe);
   document.getElementById('btn-delete-detail').onclick = () => deleteRecipe(recipe.id);
@@ -785,6 +1146,9 @@ async function deleteRecipe(recipeId) {
   if (!confirm('Hapus resep ini?')) return;
   try {
     await deleteDoc(doc(db, 'recipes', recipeId));
+    try {
+      await deleteDoc(doc(db, 'sharedRecipes', recipeId));
+    } catch (_) {}
     await loadRecipes();
     navigate('dashboard');
   } catch (err) {
